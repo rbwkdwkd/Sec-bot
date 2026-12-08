@@ -1,4 +1,4 @@
-최 규:
+
 import json
 import os
 from datetime import datetime, timezone, timedelta
