@@ -270,4 +270,88 @@ def check_kr_buy_sell(state):
             tech = daily_tech_cache.get(code, {"score": 2, "rsi": 50.0})
             if (
                 day_rate >= MIN_DAY_RATE
-                and JUMP_PCT
+                and JUMP_PCT <= diff_short < OVERHEAT_PCT
+                and tech["score"] >= MIN_LEGEND_SCORE
+                and tech["rsi"] < MAX_RSI
+            ):
+                tp_p = int(round(curr_p * (1 + TAKE_PROFIT_PCT / 100.0)))
+                sl_p = int(round(curr_p * (1 + sl_pct / 100.0)))
+                qty = max(1, int(MAX_BUY_KRW // curr_p))
+
+                active_positions[code] = {
+                    "name": name,
+                    "entry": curr_p,
+                    "sl_pct": sl_pct,
+                }
+                alerts.append(
+                    f"🟢 지금 사세요 (단타 돌파) | {name}({code})\n"
+                    f"   • 현재가: {int(curr_p):,}원 (전일비 {day_rate:+.2f}% / 직전대비 {diff_short:+.2f}%)\n"
+                    f"   • 추천: 약 {qty}주({qty*int(curr_p):,}원) 진입 | 목표 익절 {tp_p:,}원 / 손절 {sl_p:,}원"
+                )
+        except Exception:
+            continue
+
+    if alerts:
+        send_telegram(f"🇰🇷 [{now.strftime('%H:%M')}] 국내 자동 매수·매도 알림\n\n" + "\n\n".join(alerts))
+
+
+def check_us_buy_sell(state):
+    now = now_kst()
+    alerts = []
+    active_positions = state["active_positions"]
+
+    for ticker, name in US_WATCHLIST.items():
+        try:
+            df = yf.download(ticker, period="2d", interval="5m", progress=False)
+            if df is None or len(df) < 3:
+                continue
+            close = df["Close"].squeeze().dropna()
+            curr_p = float(close.iloc[-1])
+            prev_p = float(close.iloc[-2])
+            diff_5m = ((curr_p - prev_p) / prev_p) * 100.0 if prev_p > 0 else 0.0
+
+            if ticker in active_positions:
+                entry = float(active_positions[ticker]["entry"])
+                pnl = ((curr_p - entry) / entry) * 100.0
+                if pnl >= 5.0:
+                    alerts.append(f"🎯 미국주 지금 파세요 (익절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)")
+                    del active_positions[ticker]
+                elif pnl <= -2.5:
+                    alerts.append(f"🛑 미국주 지금 파세요 (손절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)")
+                    del active_positions[ticker]
+                continue
+
+            if diff_5m >= 1.5:
+                active_positions[ticker] = {"name": name, "entry": curr_p, "sl_pct": -2.5}
+                alerts.append(
+                    f"🟢 미국 급등주 진입 검토 | {name}({ticker}) ${curr_p:,.2f} (직전대비 {diff_5m:+.2f}%)\n"
+                    f"   • 목표 익절: ${curr_p*1.05:,.2f} (+5%) / 손절: ${curr_p*0.975:,.2f} (-2.5%)"
+                )
+        except Exception:
+            continue
+
+    if alerts:
+        send_telegram(f"🇺🇸 [{now.strftime('%H:%M')}] 미국 자동 매수·매도 알림\n\n" + "\n\n".join(alerts))
+
+
+def main():
+    now = now_kst()
+    state = load_state()
+    today_str = now.strftime("%Y-%m-%d")
+
+    if state.get("last_cache_date") != today_str:
+        refresh_daily_filter(state)
+        state["last_cache_date"] = today_str
+
+    if is_kr_market_open():
+        check_kr_buy_sell(state)
+    elif is_us_market_open():
+        check_us_buy_sell(state)
+    else:
+        print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] 휴장 시간 - 대기")
+
+    save_state(state)
+
+
+if __name__ == "__main__":
+    main()
