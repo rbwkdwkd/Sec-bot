@@ -1,4 +1,3 @@
-
 import json
 import os
 from datetime import datetime, timezone, timedelta
@@ -159,6 +158,7 @@ def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
+
 def get_naver_basic(code):
     url = f"https://m.stock.naver.com/api/stock/{code}/basic"
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -261,7 +261,7 @@ def check_kr_buy_sell(state):
                     del active_positions[code]
                 continue
 
-hist = price_history.setdefault(code, [])
+            hist = price_history.setdefault(code, [])
             diff_short = ((curr_p - hist[-1]) / hist[-1]) * 100.0 if hist else 0.0
             hist.append(curr_p)
             if len(hist) > 20:
@@ -353,5 +353,5 @@ def main():
     save_state(state)
 
 
-if name == "main":
+if __name__ == "__main__":
     main()
