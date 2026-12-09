@@ -2,7 +2,7 @@ name: Stock Auto Buy Sell Bot
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+     - cron: '*/5 9-21 * * 1-5'
   workflow_dispatch:
 
 permissions:
