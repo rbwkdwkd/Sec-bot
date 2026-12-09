@@ -218,14 +218,23 @@ def is_kr_market_open():
 
 
 def is_us_market_open():
+    """미국 프리마켓(KST 18:00~23:30) + 정규장(KST 23:30~익일 06:05) 여부 확인"""
     now = now_kst()
     wd = now.weekday()
     hm = now.hour * 100 + now.minute
-    if wd in (0, 1, 2, 3, 4) and hm >= 2330:
+    # 월~금 KST 18:00 ~ 23:59 (프리마켓 + 정규장 초반)
+    if wd in (0, 1, 2, 3, 4) and hm >= 1800:
         return True
-    if wd in (1, 2, 3, 4, 5) and hm <= 600:
+    # 화~토 KST 00:00 ~ 06:05 (전일 미장 정규장 후반)
+    if wd in (1, 2, 3, 4, 5) and hm <= 605:
         return True
     return False
+
+
+def get_us_session_label():
+    now = now_kst()
+    hm = now.hour * 100 + now.minute
+    return "프리마켓" if 1800 <= hm < 2330 else "정규장"
 
 
 def check_kr_buy_sell(state):
@@ -297,41 +306,59 @@ def check_kr_buy_sell(state):
 
 def check_us_buy_sell(state):
     now = now_kst()
+    session_label = get_us_session_label()
     alerts = []
     active_positions = state["active_positions"]
 
     for ticker, name in US_WATCHLIST.items():
         try:
-            df = yf.download(ticker, period="2d", interval="5m", progress=False)
+            df = yf.download(
+                ticker,
+                period="2d",
+                interval="5m",
+                prepost=True,
+                progress=False,
+            )
             if df is None or len(df) < 3:
                 continue
             close = df["Close"].squeeze().dropna()
+            if len(close) < 2:
+                continue
             curr_p = float(close.iloc[-1])
             prev_p = float(close.iloc[-2])
-            diff_5m = ((curr_p - prev_p) / prev_p) * 100.0 if prev_p > 0 else 0.0
+            if curr_p <= 0 or prev_p <= 0:
+                continue
+            diff_5m = ((curr_p - prev_p) / prev_p) * 100.0
 
             if ticker in active_positions:
                 entry = float(active_positions[ticker]["entry"])
                 pnl = ((curr_p - entry) / entry) * 100.0
                 if pnl >= 5.0:
-                    alerts.append(f"🎯 미국주 지금 파세요 (익절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)")
+                    alerts.append(
+                        f"🎯 미국주({session_label}) 지금 파세요 (익절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)"
+                    )
                     del active_positions[ticker]
                 elif pnl <= -2.5:
-                    alerts.append(f"🛑 미국주 지금 파세요 (손절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)")
+                    alerts.append(
+                        f"🛑 미국주({session_label}) 지금 파세요 (손절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)"
+                    )
                     del active_positions[ticker]
                 continue
 
             if diff_5m >= 1.5:
                 active_positions[ticker] = {"name": name, "entry": curr_p, "sl_pct": -2.5}
                 alerts.append(
-                    f"🟢 미국 급등주 진입 검토 | {name}({ticker}) ${curr_p:,.2f} (직전대비 {diff_5m:+.2f}%)\n"
+                    f"🟢 미국({session_label}) 급등주 진입 검토 | {name}({ticker}) ${curr_p:,.2f} (직전대비 {diff_5m:+.2f}%)\n"
                     f"   • 목표 익절: ${curr_p*1.05:,.2f} (+5%) / 손절: ${curr_p*0.975:,.2f} (-2.5%)"
                 )
         except Exception:
             continue
 
     if alerts:
-        send_telegram(f"🇺🇸 [{now.strftime('%H:%M')}] 미국 자동 매수·매도 알림\n\n" + "\n\n".join(alerts))
+        send_telegram(
+            f"🇺🇸 [{now.strftime('%H:%M')} · {session_label}] 미국 자동 매수·매도 알림\n\n"
+            + "\n\n".join(alerts)
+        )
 
 
 def main():
