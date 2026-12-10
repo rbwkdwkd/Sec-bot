@@ -1,11 +1,12 @@
 import json
 import os
+import subprocess
 from datetime import datetime, timezone, timedelta
 import requests
 import yfinance as yf
 
-TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
-MY_CHAT_ID = os.environ["MY_CHAT_ID"]
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+MY_CHAT_ID = os.environ.get("MY_CHAT_ID", "")
 STATE_FILE = "bot_state.json"
 
 # 1. 국내 감시 종목 (현재가 10만 원 이상 자동 제외)
@@ -103,18 +104,23 @@ LEADING_MACRO_CODES = {
 }
 IPO_CODES = {"271160", "498150", "0175C0"}
 
-# 넓힌 신호 범위 설정
+# 관리종목·과열 필터 및 신호 파라미터
 MAX_STOCK_PRICE = 100000
 MAX_BUY_KRW = 150000
 MIN_DAY_RATE = 0.0           # 당일 보합·상승 전환 이상
 JUMP_PCT = 0.65              # 직전 체크 대비 +0.65% 이상 돌파
-OVERHEAT_PCT = 6.0           # 급등 과열 상한 상향
-MIN_LEGEND_SCORE = 2         # 5대 투자왕 점수 2점 이상
-MAX_RSI = 74.0               # RSI 상한 완화
+OVERHEAT_PCT = 6.0           # 국내 급등 과열 상한
+US_MAX_JUMP_PCT = 15.0       # 미국 당일/단기 초과열 추격 차단 상한
+US_MIN_JUMP_PCT = 1.5        # 미국 5분봉 돌파 하한
+MIN_LEGEND_SCORE = 2         # 5대 투자자 점수 2점 이상
+MAX_RSI = 74.0               # RSI 상한
+BLOCK_MANAGED_STOCKS = True  # 관리종목 진입 차단
 
 TAKE_PROFIT_PCT = 3.0
 STOP_LOSS_PCT = -1.5
 IPO_STOP_LOSS_PCT = -1.2
+US_TAKE_PROFIT_PCT = 5.0
+US_STOP_LOSS_PCT = -2.5
 
 KST = timezone(timedelta(hours=9))
 
@@ -124,6 +130,9 @@ def now_kst():
 
 
 def send_telegram(text):
+    if not TELEGRAM_TOKEN or not MY_CHAT_ID:
+        print("[텔레그램 미설정] 출력 내용:\n", text)
+        return
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
         requests.post(
@@ -141,6 +150,18 @@ def load_state():
         "active_positions": {},
         "daily_tech_cache": {},
         "last_cache_date": "",
+        "portfolio_context": {
+            "total_principal_krw": 62770000,
+            "approx_unrealized_loss_krw": 29290000,
+            "top_holdings": [
+                {"name": "레몬헬스케어", "code": "365660", "avg_price": 6018, "principal_krw": 20220770},
+                {"name": "포스코DX", "code": "022100", "avg_price": 38443, "principal_krw": 17453122},
+                {"name": "에코프로", "code": "086520", "avg_price": 168409, "principal_krw": 14819992},
+                {"name": "NAVER", "code": "035420", "avg_price": 256500, "principal_krw": 6156000},
+                {"name": "HPSP", "code": "403870", "avg_price": 55500, "principal_krw": 1998000},
+            ],
+        },
+        "blocked_codes": [],
     }
     if not os.path.exists(STATE_FILE):
         return default_state
@@ -160,13 +181,35 @@ def save_state(state):
 
 
 def get_naver_basic(code):
+    """네이버 모바일 기본 시세 및 관리종목 여부 조회"""
     url = f"https://m.stock.naver.com/api/stock/{code}/basic"
     headers = {"User-Agent": "Mozilla/5.0"}
     res = requests.get(url, headers=headers, timeout=8).json()
     name = res.get("stockName", WATCHLIST.get(code, code))
     price_str = str(res.get("closePrice", "0")).replace(",", "").strip()
     rate_str = str(res.get("fluctuationsRatio", "0")).replace("%", "").strip()
-    return name, float(price_str), float(rate_str)
+
+    raw_blob = json.dumps(res, ensure_ascii=False)
+    is_managed = bool(
+        res.get("isManaged")
+        or res.get("adminItemYn") in ("Y", True)
+        or "관리종목" in raw_blob
+    )
+    return name, float(price_str), float(rate_str), is_managed
+
+
+def is_filtered_out(code, name, day_rate, diff_short, tech, state, is_managed=False):
+    """관리종목 및 단기 과열 추격 필터"""
+    blocked_codes = set(state.get("blocked_codes", []))
+    if BLOCK_MANAGED_STOCKS and (is_managed or code in blocked_codes or "관리" in name):
+        return True, "관리종목/차단목록 제외"
+    if day_rate >= OVERHEAT_PCT or diff_short >= OVERHEAT_PCT:
+        return True, f"당일/단기 과열({max(day_rate, diff_short):.2f}% >= {OVERHEAT_PCT}%) 추격 차단"
+    if float(tech.get("rsi", 50.0)) >= MAX_RSI:
+        return True, f"RSI 과열({tech.get('rsi')} >= {MAX_RSI})"
+    if int(tech.get("score", 0)) < MIN_LEGEND_SCORE:
+        return True, f"5대 투자자 점수 미달({tech.get('score')} < {MIN_LEGEND_SCORE})"
+    return False, "통과"
 
 
 def refresh_daily_filter(state):
@@ -218,14 +261,11 @@ def is_kr_market_open():
 
 
 def is_us_market_open():
-    """미국 프리마켓(KST 18:00~23:30) + 정규장(KST 23:30~익일 06:05) 여부 확인"""
     now = now_kst()
     wd = now.weekday()
     hm = now.hour * 100 + now.minute
-    # 월~금 KST 18:00 ~ 23:59 (프리마켓 + 정규장 초반)
     if wd in (0, 1, 2, 3, 4) and hm >= 1800:
         return True
-    # 화~토 KST 00:00 ~ 06:05 (전일 미장 정규장 후반)
     if wd in (1, 2, 3, 4, 5) and hm <= 605:
         return True
     return False
@@ -246,7 +286,7 @@ def check_kr_buy_sell(state):
 
     for code, name in WATCHLIST.items():
         try:
-            _, curr_p, day_rate = get_naver_basic(code)
+            _, curr_p, day_rate, is_managed = get_naver_basic(code)
             if curr_p <= 0 or curr_p >= MAX_STOCK_PRICE:
                 continue
 
@@ -277,12 +317,11 @@ def check_kr_buy_sell(state):
                 hist.pop(0)
 
             tech = daily_tech_cache.get(code, {"score": 2, "rsi": 50.0})
-            if (
-                day_rate >= MIN_DAY_RATE
-                and JUMP_PCT <= diff_short < OVERHEAT_PCT
-                and tech["score"] >= MIN_LEGEND_SCORE
-                and tech["rsi"] < MAX_RSI
-            ):
+            blocked, _ = is_filtered_out(code, name, day_rate, diff_short, tech, state, is_managed)
+            if blocked:
+                continue
+
+            if day_rate >= MIN_DAY_RATE and diff_short >= JUMP_PCT:
                 tp_p = int(round(curr_p * (1 + TAKE_PROFIT_PCT / 100.0)))
                 sl_p = int(round(curr_p * (1 + sl_pct / 100.0)))
                 qty = max(1, int(MAX_BUY_KRW // curr_p))
@@ -293,8 +332,8 @@ def check_kr_buy_sell(state):
                     "sl_pct": sl_pct,
                 }
                 alerts.append(
-                    f"🟢 지금 사세요 (단타 돌파) | {name}({code})\n"
-                    f"   • 현재가: {int(curr_p):,}원 (전일비 {day_rate:+.2f}% / 직전대비 {diff_short:+.2f}%)\n"
+                    f"🟢 지금 사세요 (단타 돌파·필터통과) | {name}({code})\n"
+                    f"   • 현재가: {int(curr_p):,}원 (전일비 {day_rate:+.2f}% / 직전대비 {diff_short:+.2f}% / 5대점수 {tech['score']}점 / RSI {tech['rsi']})\n"
                     f"   • 추천: 약 {qty}주({qty*int(curr_p):,}원) 진입 | 목표 익절 {tp_p:,}원 / 손절 {sl_p:,}원"
                 )
         except Exception:
@@ -309,8 +348,11 @@ def check_us_buy_sell(state):
     session_label = get_us_session_label()
     alerts = []
     active_positions = state["active_positions"]
+    blocked_codes = set(state.get("blocked_codes", []))
 
     for ticker, name in US_WATCHLIST.items():
+        if BLOCK_MANAGED_STOCKS and ticker in blocked_codes:
+            continue
         try:
             df = yf.download(
                 ticker,
@@ -333,23 +375,24 @@ def check_us_buy_sell(state):
             if ticker in active_positions:
                 entry = float(active_positions[ticker]["entry"])
                 pnl = ((curr_p - entry) / entry) * 100.0
-                if pnl >= 5.0:
+                if pnl >= US_TAKE_PROFIT_PCT:
                     alerts.append(
                         f"🎯 미국주({session_label}) 지금 파세요 (익절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)"
                     )
                     del active_positions[ticker]
-                elif pnl <= -2.5:
+                elif pnl <= US_STOP_LOSS_PCT:
                     alerts.append(
                         f"🛑 미국주({session_label}) 지금 파세요 (손절) | {name}({ticker}) ${curr_p:,.2f} ({pnl:+.2f}%)"
                     )
                     del active_positions[ticker]
                 continue
 
-            if diff_5m >= 1.5:
-                active_positions[ticker] = {"name": name, "entry": curr_p, "sl_pct": -2.5}
+            # 초단기 과열 추격 차단
+            if US_MIN_JUMP_PCT <= diff_5m < US_MAX_JUMP_PCT:
+                active_positions[ticker] = {"name": name, "entry": curr_p, "sl_pct": US_STOP_LOSS_PCT}
                 alerts.append(
                     f"🟢 미국({session_label}) 급등주 진입 검토 | {name}({ticker}) ${curr_p:,.2f} (직전대비 {diff_5m:+.2f}%)\n"
-                    f"   • 목표 익절: ${curr_p*1.05:,.2f} (+5%) / 손절: ${curr_p*0.975:,.2f} (-2.5%)"
+                    f"   • 목표 익절: ${curr_p*(1 + US_TAKE_PROFIT_PCT/100):,.2f} (+{US_TAKE_PROFIT_PCT}%) / 손절: ${curr_p*(1 + US_STOP_LOSS_PCT/100):,.2f} ({US_STOP_LOSS_PCT}%)"
                 )
         except Exception:
             continue
@@ -359,6 +402,96 @@ def check_us_buy_sell(state):
             f"🇺🇸 [{now.strftime('%H:%M')} · {session_label}] 미국 자동 매수·매도 알림\n\n"
             + "\n\n".join(alerts)
         )
+
+
+def build_aihf_summary_prompt(raw_result=""):
+    return f"""방금 aihf 에서 나온 결과(아래에 붙여넣음)를 정리해줘.
+내 계좌는 총 매수원금 약 6,277만 원, 평가손실 약 2,929만 원대이며 레몬헬스케어·에코프로·포스코DX·NAVER 편중도가 높고 관리종목/과열 추격은 배제하는 기준을 쓰고 있어.
+- 버핏, 멍거, 린치, 그레이엄, 드러켄밀러가 각각 사자/팔자/관망 중 무엇인지 표로
+- 각자 그렇게 본 근거를 한 줄씩, 숫자가 있으면 숫자 그대로
+- 의견이 갈렸다면 어느 쪽 근거가 더 탄탄한지, 내가 추가로 확인해야 할 것 3가지
+- 투자 조언처럼 단정하지 말고, 판단에 필요한 정보만
+
+[결과 붙여넣기]
+{raw_result}
+"""
+
+
+def build_morning_briefing_prompt(tickers=None):
+    target_list = tickers or ["레몬헬스케어", "에코프로", "포스코DX", "NAVER", "HPSP"]
+    joined = ", ".join(target_list)
+    return f"""모닝 브리핑 해줘. 관심 종목: {joined}
+(관리종목 및 단기 과열 급등주는 보수적으로 점검하고, 포지션 집중 리스크를 함께 감안해줘.)
+
+종목마다 한 줄씩 표로:
+- 어제 종가와 등락률
+- 핵심 가격대(가까운 지지선 / 저항선)
+- 어제와 비교해 달라진 점(거래량, 이동평균, RSI 중 눈에 띄는 것)
+- 오늘 체크할 뉴스나 일정이 있으면 한 줄
+
+표 아래에는
+- 밤사이 미국 시장(나스닥, S&P500), 환율, 미국 10년물 금리 한 줄 요약
+- 오늘 제일 주의해야 할 종목 1개와 이유
+트레이딩뷰가 연결돼 있으면 각 종목 차트에 지지선·저항선을 수평선으로 그려줘.
+"""
+
+
+def build_research_prompt(company="○○", ticker="○○"):
+    return f"""너는 내 개인 주식 리서치 팀이야. 종목 '{company}'(티커: {ticker})를 아래 순서대로 분석해줘.
+모든 숫자에는 출처와 기준 날짜를 달고, 모르는 숫자는 지어내지 말고 "확인 필요"라고 써줘.
+
+1. 한 줄 요약
+- 이 회사가 무엇으로 돈을 버는지, 지금 시장이 이 회사를 어떻게 보는지 두 문장으로.
+
+2. 재무제표
+- 최근 4개 분기 매출, 영업이익, 순이익, 영업이익률 추이를 표로.
+- 부채비율, 현금흐름(영업·잉여), 재고 변화 중 눈에 띄는 것만.
+
+3. 밸류에이션
+- PER, PBR, EV/EBITDA를 같은 업종 3개 회사와 비교한 표.
+- 지금 가격이 싼지 비싼지, 그렇게 보는 이유와 반대 근거를 같이.
+
+4. 뉴스·공시
+- 최근 30일 뉴스와 공시 중 주가에 영향을 줄 만한 것 5개. 긍정/부정/중립으로 나눠서.
+
+5. 거시 환경
+- 금리, 환율, 업종 경기가 이 회사에 유리한지 불리한지. 근거 한 줄씩.
+
+6. 차트·지표
+- 지지선과 저항선 가격, 20일·60일 이동평균 위치, RSI, 거래량 변화.
+- 추세가 상승/하락/횡보 중 무엇인지.
+
+7. 강세론 vs 약세론
+- 사야 한다는 쪽 근거 3개, 팔아야 한다는 쪽 근거 3개를 서로 반박하게 토론시켜줘.
+- 토론이 끝나면 어느 쪽이 근거가 더 탄탄했는지 판정.
+
+8. 월가 전설 관점
+- 버핏(해자·현금흐름), 멍거(합리적 가격), 린치(성장), 그레이엄(안전마진), 드러켄밀러(거시 흐름) 관점에서 각각 사자/팔자/관망과 이유 한 줄.
+- 5명 의견이 몇 대 몇으로 갈렸는지.
+
+9. 리스크 점검
+- 이 종목에서 손실이 날 수 있는 시나리오 3개와, 그 신호가 미리 보이면 무엇으로 알 수 있는지.
+- 의견이 크게 갈리면 현금 비중을 늘리는 게 나은지 판단 근거.
+
+10. 내가 할 일
+- 내 판단 전에 직접 확인해야 할 것 3가지.
+- 지금 살 거라면 / 이미 가지고 있다면 / 관심만 있다면, 각각 무엇을 지켜봐야 하는지.
+
+마지막에 "이 분석은 참고용이며 투자 판단과 책임은 본인에게 있습니다"를 꼭 붙여줘.
+"""
+
+
+def check_local_tools_status():
+    """로컬 환경에서 aihf, tradingagents, tradingview-mcp 연결 상태를 점검"""
+    aihf_ok = subprocess.run(["which", "aihf"], capture_output=True, text=True).returncode == 0
+    ta_ok = subprocess.run(["which", "tradingagents"], capture_output=True, text=True).returncode == 0
+    tv_ok = False
+    try:
+        r = requests.get("http://127.0.0.1:9222/json/version", timeout=2)
+        tv_ok = r.status_code == 200
+    except Exception:
+        tv_ok = False
+    return {"aihf": aihf_ok, "tradingagents": ta_ok, "tradingview_9222": tv_ok}
 
 
 def main():
