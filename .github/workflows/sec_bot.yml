@@ -1,5 +1,8 @@
 name: Stock Radar Pipeline
 
+permissions:
+  contents: write
+
 concurrency:
   group: stock-radar-pipeline-main
   cancel-in-progress: false
@@ -16,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -33,10 +38,24 @@ jobs:
           MY_CHAT_ID: ${{ secrets.MY_CHAT_ID }}
         run: python main.py
 
-      - name: Save state as artifact
+      - name: Save state
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bot-state
-          path: bot_state.json
-          if-no-files-found: ignore
+        run: |
+          if [ ! -f bot_state.json ]; then
+            echo "bot_state.json이 없어 저장을 건너뜁니다."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add bot_state.json
+          if git diff --cached --quiet; then
+            echo "저장할 변경사항이 없습니다."
+            exit 0
+          fi
+
+          git commit -m "update bot state"
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
