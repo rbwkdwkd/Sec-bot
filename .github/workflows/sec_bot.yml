@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  run-radar:
+  run-bot:
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -31,7 +31,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run main.py
+      - name: Run bot
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           MY_CHAT_ID: ${{ secrets.MY_CHAT_ID }}
@@ -44,14 +44,6 @@ jobs:
           git add bot_state.json
           if ! git diff --staged --quiet; then
             git commit -m "chore: update bot_state.json"
-            for i in 1 2 3; do
-              git fetch origin main
-              git reset --soft origin/main
-              git add bot_state.json
-              git commit -m "chore: update bot_state.json"
-              if git push origin HEAD:main; then
-                break
-              fi
-              sleep 2
-            done
+            git pull --rebase --autostash origin main
+            git push origin HEAD:main
           fi
