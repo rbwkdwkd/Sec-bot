@@ -1,5 +1,9 @@
 name: Stock Radar Pipeline
 
+concurrency:
+  group: stock-radar-pipeline-main
+  cancel-in-progress: false
+
 on:
   schedule:
     - cron: "*/10 0-7 * * 1-5"
@@ -38,5 +42,12 @@ jobs:
           git add bot_state.json
           if ! git diff --staged --quiet; then
             git commit -m "chore: update bot_state.json"
-            git push
+            git pull --rebase origin main || {
+              git rebase --abort
+              git fetch origin main
+              git reset --soft origin/main
+              git add bot_state.json
+              git commit -m "chore: update bot_state.json"
+            }
+            git push origin main
           fi
