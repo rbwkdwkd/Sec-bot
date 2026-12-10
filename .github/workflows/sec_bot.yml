@@ -56,6 +56,6 @@ jobs:
           fi
 
           git commit -m "update bot state"
-          git fetch origin main
+          git fetch origin
           git rebase origin/main
           git push origin HEAD:main
