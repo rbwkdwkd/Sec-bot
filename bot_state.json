@@ -305,6 +305,21 @@
       "name": "제룡전기",
       "entry": 38650.0,
       "sl_pct": -1.5
+    },
+    "EHGO": {
+      "name": "이샬고",
+      "entry": 1.91,
+      "sl_pct": -2.5
+    },
+    "JAGX": {
+      "name": "재규어 헬스",
+      "entry": 5.99,
+      "sl_pct": -2.5
+    },
+    "SPWR": {
+      "name": "선파워",
+      "entry": 5.6757,
+      "sl_pct": -2.5
     }
   },
   "daily_tech_cache": {
