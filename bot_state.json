@@ -453,6 +453,11 @@
       "name": "베셀",
       "entry": 799.0,
       "sl_pct": -1.5
+    },
+    "EHGO": {
+      "name": "이샬고",
+      "entry": 1.58,
+      "sl_pct": -2.5
     }
   },
   "daily_tech_cache": {
