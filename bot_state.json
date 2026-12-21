@@ -436,11 +436,6 @@
       "entry": 35500.0,
       "sl_pct": -1.5
     },
-    "EHGO": {
-      "name": "이샬고",
-      "entry": 1.58,
-      "sl_pct": -2.5
-    },
     "EVRL": {
       "name": "에벌리 글로벌 홀딩스",
       "entry": 0.3598000109195709,
@@ -470,6 +465,16 @@
       "name": "HLB",
       "entry": 29000.0,
       "sl_pct": -1.5
+    },
+    "POAS": {
+      "name": "파오스 테크놀로지 홀딩스",
+      "entry": 1.47,
+      "sl_pct": -2.5
+    },
+    "POLA": {
+      "name": "폴라 파워",
+      "entry": 0.2797,
+      "sl_pct": -2.5
     }
   },
   "daily_tech_cache": {
