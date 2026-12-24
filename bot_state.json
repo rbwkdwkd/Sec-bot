@@ -624,6 +624,21 @@
       "name": "iM금융지주",
       "entry": 16450.0,
       "sl_pct": -1.5
+    },
+    "LFGY": {
+      "name": "LFGY (YieldMax Crypto)",
+      "entry": 11.95,
+      "sl_pct": -2.5
+    },
+    "POLA": {
+      "name": "폴라 파워",
+      "entry": 0.29,
+      "sl_pct": -2.5
+    },
+    "SPCE": {
+      "name": "버진 갤럭틱",
+      "entry": 1.15,
+      "sl_pct": -2.5
     }
   },
   "daily_tech_cache": {
