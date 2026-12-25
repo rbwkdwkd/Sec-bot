@@ -685,11 +685,6 @@
       "entry": 11.95,
       "sl_pct": -2.5
     },
-    "POLA": {
-      "name": "폴라 파워",
-      "entry": 0.29,
-      "sl_pct": -2.5
-    },
     "SPCE": {
       "name": "버진 갤럭틱",
       "entry": 1.15,
@@ -709,6 +704,16 @@
       "name": "컨텍",
       "entry": 10850.0,
       "sl_pct": -1.5
+    },
+    "EHGO": {
+      "name": "이샬고",
+      "entry": 3.9299,
+      "sl_pct": -2.5
+    },
+    "FGL": {
+      "name": "파운더 그룹",
+      "entry": 0.6999,
+      "sl_pct": -2.5
     }
   },
   "daily_tech_cache": {
