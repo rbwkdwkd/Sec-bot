@@ -705,11 +705,6 @@
     ]
   },
   "active_positions": {
-    "GSIW": {
-      "name": "가든 스테이지",
-      "entry": 12.399999618530273,
-      "sl_pct": -2.5
-    },
     "316140": {
       "name": "우리금융지주",
       "entry": 30225.0,
@@ -869,6 +864,21 @@
       "name": "에이비엘바이오",
       "entry": 54000.0,
       "sl_pct": -1.5
+    },
+    "POLA": {
+      "name": "폴라 파워",
+      "entry": 0.23,
+      "sl_pct": -2.5
+    },
+    "JAGX": {
+      "name": "재규어 헬스",
+      "entry": 5.3242,
+      "sl_pct": -2.5
+    },
+    "SPCE": {
+      "name": "버진 갤럭틱",
+      "entry": 1.09,
+      "sl_pct": -2.5
     }
   },
   "daily_tech_cache": {
